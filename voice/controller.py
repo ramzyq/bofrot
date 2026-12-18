@@ -85,13 +85,14 @@ class VoiceController(QObject):
         self._friend_lines: dict[int, tuple] = {}      # id: (started, finished), for Pip
         self._friend_sid = -100
 
-        self.listener = Listener()
+        self.listener = Listener(offline_enabled=lambda: self.offline_voice) if MAC else Listener()
         self.listener.listening.connect(self._listening)
         self.listener.partial.connect(self._partial)
         self.listener.heard.connect(self._heard)
         self.listener.woke.connect(self._woke)
         self.listener.error.connect(self._error)
-        self.whisper = WhisperEars(lambda: shared.speech(s))
+        self.whisper = WhisperEars(lambda: None if self.offline_voice else shared.speech(s),
+                                   capture_enabled=lambda: not self.offline_voice)
         self.whisper.listening.connect(self._listening)
         self.whisper.partial.connect(self._partial)
         self.whisper.heard.connect(self._heard)
@@ -135,8 +136,14 @@ class VoiceController(QObject):
 
     # ----- ears -------------------------------------------------------------------------------
     @property
+    def offline_voice(self) -> bool:
+        return MAC and self.app.settings.get("mac_offline_voice") is True
+
+    @property
     def ears(self):
-        """Whisper when there's a key (it works far better), else Windows dictation."""
+        """The Mac offline choice must never fall back to hosted recognition."""
+        if self.offline_voice:
+            return self.listener
         if self.whisper.busy:
             return self.whisper
         if self.listener.busy:
@@ -220,7 +227,7 @@ class VoiceController(QObject):
         self._from_chat = False
         self._follow_up = self._woken = self._called = False
         self.stop()                                  # don't let him hear himself
-        if self.ears is self.listener:
+        if self.ears is self.listener and not self.offline_voice:
             self._listening(True)                    # show it at once; the mic follows
         self._begin_capture()
         self.ears.begin_hold()
@@ -245,6 +252,7 @@ class VoiceController(QObject):
         self._listen_once()
 
     def _listen_for_name(self, on: bool) -> None:
+        on = on and not self.offline_voice
         if self.wake is None:
             self.listener.set_wake(on)
             return
@@ -254,11 +262,11 @@ class VoiceController(QObject):
     def _wake_failed(self) -> None:
         self.wake = None
         self.whisper.set_tap(None)
-        if self.app.settings.get("wake_word"):
+        if self.app.settings.get("wake_word") and not self.offline_voice:
             self.listener.set_wake(True)
 
     def _woke(self) -> None:
-        if self.busy or self._learning or not self.app.pet.isVisible():
+        if self.offline_voice or self.busy or self._learning or not self.app.pet.isVisible():
             return
         meeting = getattr(self.app, "meeting", None)
         if meeting is not None and meeting.active:
@@ -296,6 +304,8 @@ class VoiceController(QObject):
             self._yes_when_free()
 
     def _yes_when_free(self) -> None:
+        if self.offline_voice:
+            return
         if self.whisper.busy:
             QTimer.singleShot(30, self._yes_when_free)
         else:
@@ -303,6 +313,8 @@ class VoiceController(QObject):
 
     def _say_yes(self) -> None:
         """Say it, then listen (he'd hear himself otherwise)."""
+        if self.offline_voice:
+            return
         if self.ears is self.whisper:
             self.whisper.prepare()                       # the mic warms up while he talks
         self._called = True
@@ -316,11 +328,16 @@ class VoiceController(QObject):
             self._listen_once()
 
     def _listen_after_wake(self) -> None:
-        if self.whisper.busy or self.listener.busy:
+        if self.offline_voice or self.whisper.busy or self.listener.busy:
             return
         self._listen_once()
 
+    def _ignore_hosted_signal(self) -> bool:
+        return self.offline_voice and self.sender() is self.whisper
+
     def _listening(self, on: bool) -> None:
+        if self._ignore_hosted_signal():
+            return
         self.app.chat.set_listening(on)
         if on:
             self.app.animator.express("listening")       # his pose says it; no writing while you talk
@@ -328,13 +345,15 @@ class VoiceController(QObject):
             self.app.animator.express("thinking", hold=4.0)
 
     def _partial(self, text: str) -> None:
+        if self._ignore_hosted_signal():
+            return
         # Interim guesses must never replace a draft the user is still editing.
         if not self._discard_capture and not self._review_capture() and self._from_chat and self.app.chat.isVisible():
             self.app.chat.show_heard(strip_wake(text) or text)
 
     # ----- learning how you say his name -------------------------------------------------------
     def learn_next(self) -> None:
-        if not self._learning:
+        if self.offline_voice or not self._learning:
             return
         if self.busy:
             QTimer.singleShot(200, self.learn_next)
@@ -342,6 +361,8 @@ class VoiceController(QObject):
         self.whisper.listen_once(wait_s=7.0, raw=True)
 
     def _learn_clip(self, clip) -> None:
+        if self.offline_voice:
+            return
         if clip is None:
             self._learn_written("")
             return
@@ -380,7 +401,7 @@ class VoiceController(QObject):
                 then=self.learn_next, then_ms=120)
 
     def _heard(self, text: str) -> None:
-        if self._discard_capture:
+        if self._ignore_hosted_signal() or self._discard_capture:
             return
         woken, self._woken = self._woken, False
         called, self._called = self._called, False
@@ -408,7 +429,7 @@ class VoiceController(QObject):
             self.end_conversation()
             self.app.say(self.app.commands._reply("convo_end", None).text, "happy", hold=3.0)
             return
-        self.in_conversation = bool(self.app.settings.get("conversation"))
+        self.in_conversation = not self.offline_voice and bool(self.app.settings.get("conversation"))
         self.app.handle_text(text)
         # His answer to what you just said (an AI answer arrives later: see ai_answered).
         self._reply_sid = -1 if self.app.ai_pending else self.app._say_id
@@ -426,7 +447,7 @@ class VoiceController(QObject):
         QTimer.singleShot(FOLLOW_UP_DELAY_MS, self._listen_for_reply)
 
     def _listen_for_reply(self) -> None:
-        if not self.in_conversation or self.busy or not self.app.pet.isVisible():
+        if self.offline_voice or not self.in_conversation or self.busy or not self.app.pet.isVisible():
             return
         if self.app._alerting:
             return                           # a reminder is up: let it have the stage
@@ -444,6 +465,9 @@ class VoiceController(QObject):
         self._back_timer.start(400)
 
     def _back_to_you(self) -> None:
+        if self.offline_voice:
+            self._back_timer.stop()
+            return
         now, app = time.monotonic(), self.app
         if now > self._back_by or self.busy or self.in_conversation or app.chat.isVisible() or app.life.state != "awake":
             self._back_timer.stop()
@@ -461,6 +485,8 @@ class VoiceController(QObject):
         self._follow_up = False
 
     def _error(self, kind: str) -> None:
+        if self._ignore_hosted_signal():
+            return
         self.app.chat.set_listening(False)
         self._more_timer.stop()
         self._woken, self._learning = False, 0
@@ -469,6 +495,11 @@ class VoiceController(QObject):
             if not self._privacy_opened and sys.platform == "win32":
                 self._privacy_opened = True
                 QTimer.singleShot(1200, lambda: os.startfile(PRIVACY_SETTINGS))
+        elif kind == "offline_model":
+            self.end_conversation()
+            self.app.say("Offline voice needs a working Apple Silicon decoder and verified model. "
+                         "Check Settings → Voice → Offline speech model. No audio was uploaded.",
+                         "confused", hold=5.0, speak=False)
         elif kind == "needs_key":
             self.end_conversation()
             self.app.say(self.app.commands._reply("voice_needs_key", None).text, "confused", hold=4.0)
@@ -529,7 +560,7 @@ class VoiceController(QObject):
             self.set_robot(action == "robot:on")
         elif action == "wake:learn":
             self.end_conversation()
-            if self.wake is None:
+            if self.wake is None or self.offline_voice:
                 key, reply.action = "wake_learn_no", None
             else:
                 self._learning, self._learn_tries = LEARN_TIMES, 0
@@ -554,6 +585,17 @@ class VoiceController(QObject):
     def set_rate(self, rate: int) -> None:
         self.app.settings.set("voice_rate", int(rate))
         self.speaker.set_rate(int(rate))
+
+    def set_offline_voice(self, on: bool) -> bool:
+        if not MAC or self.busy:
+            return False                    # don't change providers mid-recording or mid-decode
+        self.end_conversation()
+        self._learning = 0
+        self.app.settings.set("mac_offline_voice", bool(on))
+        self._listen_for_name(bool(self.app.settings.get("wake_word")))
+        if on:
+            self.whisper.close()            # stop the hosted backend's idle mic stream
+        return True
 
     def set_wake(self, on: bool) -> None:
         self.app.settings.set("wake_word", bool(on))

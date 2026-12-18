@@ -1,4 +1,5 @@
 # PyInstaller recipe: `pyinstaller packaging/bofrot.spec` makes dist/Bofrot/Bofrot.exe (or dist/Bofrot.app)
+import platform
 import sys
 from pathlib import Path
 
@@ -18,6 +19,11 @@ for package in ("brain", "character", "data", "features", "ui", "voice"):      #
     hidden += collect_submodules(package)
 if sys.platform == "darwin":
     hidden += collect_submodules("mac")
+    decoder = ROOT / "build" / "offline-whisper" / "libBofrotWhisperDecode.dylib"
+    if platform.machine() == "arm64" and decoder.is_file():
+        binaries.append((str(decoder), "."))
+        datas.append((str(ROOT / "native" / "macos" / "OpenAI-Whisper-LICENSE"), "."))
+        datas.append((str(decoder.with_name("whisper.cpp-LICENSE")), "."))
 if sys.platform == "win32":
     hidden += collect_submodules("winrt") + ["pyttsx3.drivers.sapi5", "comtypes.stream"]
 
