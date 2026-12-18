@@ -105,6 +105,12 @@ class SettingsWindow(QDialog):
         sounds.toggled.connect(lambda on: s.set("sounds", on))
         form.addRow("Sounds:", sounds)
 
+        reduce_motion = QCheckBox("Use static poses and skip bubble typing and fades")
+        reduce_motion.setToolTip("Bofrot and Pip can still move around the screen.")
+        reduce_motion.setChecked(bool(s.get("reduce_motion")))
+        reduce_motion.toggled.connect(self.app.apply_reduce_motion)
+        form.addRow("Reduce motion:", reduce_motion)
+
         walk = QCheckBox("Walk around and play along the bottom of the screen")
         walk.setChecked(bool(s.get("walk_around")))
 

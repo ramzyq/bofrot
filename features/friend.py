@@ -17,6 +17,7 @@ from PySide6.QtGui import QGuiApplication, QImage
 
 from brain.lines import pick
 from character.animator import Animator
+from character.rig import Pose
 from character.renderer import BofrotRenderer
 from ui.bubble import SpeechBubble
 from ui.pet_window import PetWindow
@@ -110,7 +111,7 @@ def next_gap(rng: random.Random) -> float:
 class Visitor:
     """Pip's window, animator and speech bubble."""
 
-    def __init__(self, size_px: int) -> None:
+    def __init__(self, size_px: int, *, reduce_motion: bool = False) -> None:
         # Recolouring every clip frame up front takes seconds: Pip's are done as they're first shown.
         self.pet = PetWindow(size_px, renderer=_renderer(), preload=False)
         self.pet.setWindowTitle(NAME)
@@ -121,6 +122,17 @@ class Visitor:
         self.a.frame.connect(lambda: self.pet.show_frame(self.a.cache_key))
         self.bubble = SpeechBubble()
         self.pet.geometry_moved.connect(self._follow)
+        if reduce_motion:
+            self.apply_reduce_motion(True)
+
+    def apply_reduce_motion(self, on: bool) -> None:
+        self.a.set_reduce_motion(on)
+        self.bubble.reduce_motion = on
+        self.pet.pose = Pose() if on else self.a.pose
+        self.pet.effects = None if on else self.a.effects
+        self.pet.show_frame(("still",) if on else self.a.cache_key)
+        if not on and self.pet.isVisible():
+            self.a.start()
 
     def _follow(self) -> None:
         from character import rig as R
@@ -181,7 +193,7 @@ class Friend:
         side = 1 if me.x() + gap + 110 * s < area.right() else -1
         if side == 1 and me.x() - gap - 110 * s > area.left() and self.rng.random() < 0.5:
             side = -1
-        self.v = Visitor(app.settings.size_px)
+        self.v = Visitor(app.settings.size_px, reduce_motion=bool(app.settings.get("reduce_motion")))
         self.v.pet.clicked.connect(self.poked)
         self.v.pet.pressed.connect(lambda: self.v is not None and self.v.a.squish(0.7))
         start_x = area.right() + 120 * s if side == 1 else area.left() - 120 * s
