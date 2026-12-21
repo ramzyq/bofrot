@@ -159,7 +159,12 @@ class IdleMotionTests(unittest.TestCase):
                 action.assert_not_called()
                 app.say("Unrelated reminder", speak=False)
                 action.assert_not_called()
-                QTest.qWait(90)
+                # Wait for the timer instead of a fixed 90 ms: slow CI Macs can fire it late.
+                for _ in range(200):
+                    if action.called:
+                        break
+                    QTest.qWait(10)
+                QTest.qWait(20)                # and it must not run twice
                 action.assert_called_once_with()
 
     def test_hidden_voiced_reply_finishes_once_without_showing_pet(self):
