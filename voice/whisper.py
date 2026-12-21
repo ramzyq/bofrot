@@ -210,8 +210,9 @@ class WhisperEars(QObject):
     listening = Signal(bool)
     error = Signal(str)
 
-    def __init__(self, get_access) -> None:
+    def __init__(self, get_access, *, capture_enabled=lambda: True) -> None:
         super().__init__()
+        self._capture_enabled = capture_enabled
         self._get_key = get_access          # () -> (address, key), or None: no Whisper
         self._busy = False
         self._stop = threading.Event()
@@ -265,7 +266,7 @@ class WhisperEars(QObject):
 
     def prepare(self) -> None:
         """Open the mic now (in the background) because he's about to listen."""
-        if self._stream is None:
+        if self._capture_enabled() and self._stream is None:
             threading.Thread(target=self._safe_open, name="bofrot-mic", daemon=True).start()
 
     def close(self) -> None:
@@ -283,6 +284,8 @@ class WhisperEars(QObject):
 
     def _open_stream(self) -> None:
         with self._stream_lock:
+            if not self._capture_enabled():
+                raise SttError("cancelled")  # a queued hosted-mic warmup must not reopen it
             self._last_used = self._last_block = time.monotonic()
             if self._stream is not None:
                 return
@@ -307,7 +310,7 @@ class WhisperEars(QObject):
 
     def _keep_open(self, tap) -> None:
         """For the wake word: the mic stays open, and comes back if it was unplugged or the PC slept."""
-        while self._tap is tap:
+        while self._tap is tap and self._capture_enabled():
             if self._stream is None or time.monotonic() - self._last_block > STALE_S:
                 try:
                     with self._stream_lock:
@@ -341,7 +344,7 @@ class WhisperEars(QObject):
     # ----- recording -----------------------------------------------------------------------
     def _start(self, stop_on_pause: bool, wait_s: float = INITIAL_SILENCE_S, lead_blocks: int = 0,
                raw: bool = False) -> None:
-        if self._busy:
+        if self._busy or not self._capture_enabled():
             return
         self._wait_s, self._lead_blocks, self._raw = wait_s, lead_blocks, raw
         self.detector = None

@@ -359,8 +359,59 @@ class SettingsWindow(QDialog):
         draft.setChecked(bool(s.get("voice_draft_only")))
         draft.toggled.connect(lambda on: s.set("voice_draft_only", on))
         form.addRow("Review voice:", draft)
+        if sys.platform == "darwin":
+            self._offline_speech(form, wake, learn, convo)
         form.addRow("", _note(words("Hold Ctrl+Space to talk to him any time.")))
         return w
+
+    def _offline_speech(self, form, wake, learn, convo) -> None:
+        from mac.whisper_local import decoder_available
+
+        voice = self.app.voice
+        installed = decoder_available()
+        if not installed and not voice.offline_voice:
+            return
+        # An already-enabled offline preference must stay fail closed, but can always be turned off.
+        local_voice = QCheckBox("Use on-device dictation only (Apple Silicon)")
+        local_voice.setChecked(voice.offline_voice)
+        offline_note = ("When on, Bofrot uses only the offline model for the chat mic or push-to-talk. "
+                        "Wake word and hands-free follow-ups pause. Your AI chat setting is unchanged." if installed else
+                        "The offline speech decoder is unavailable in this build. No audio will be sent online "
+                        "unless you turn Offline voice off.")
+        voice_note = _note(offline_note)
+
+        def refresh() -> None:
+            local_voice.setEnabled(installed or voice.offline_voice)
+            for widget in (wake, learn, convo):
+                widget.setEnabled(not voice.offline_voice)
+
+        def set_local_voice(on: bool) -> None:
+            if not voice.set_offline_voice(on):
+                local_voice.blockSignals(True)
+                local_voice.setChecked(voice.offline_voice)
+                local_voice.blockSignals(False)
+                voice_note.setText("Finish or cancel the current dictation before changing this setting.")
+            else:
+                voice_note.setText(offline_note)
+            refresh()
+
+        local_voice.toggled.connect(set_local_voice)
+        refresh()
+        form.addRow("Offline voice:", local_voice)
+        form.addRow("", voice_note)
+        if installed:
+            offline = QPushButton("Offline speech model…")
+            offline.clicked.connect(self._open_offline_model)
+            form.addRow("On-device:", offline)
+
+    def _open_offline_model(self) -> None:
+        from mac.speech_model_dialog import SpeechModelDialog
+        from mac.whisper_local import decoder_available, default_model_dir
+        if not decoder_available():
+            return
+        if getattr(self, "_model_dialog", None) is None:
+            self._model_dialog = SpeechModelDialog(default_model_dir(), parent=self)
+        self._model_dialog.show()
 
     def _helpers(self) -> QWidget:
         s = self.app.settings

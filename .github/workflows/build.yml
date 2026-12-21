@@ -78,10 +78,23 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "pictures-${{ matrix.name }}", path: "${{ runner.temp }}/pictures"}
+      - name: Build the offline speech decoder (no Whisper weights)
+        if: matrix.name == 'AppleSilicon'
+        run: bash native/macos/build_whisper_engine.sh "$RUNNER_TEMP/bofrot-offline-whisper"
       - name: Build the app
+        env:
+          MAC_ARCH: ${{ matrix.name }}
         run: |
           pyinstaller --noconfirm --log-level WARN packaging/bofrot.spec
           codesign --verify --deep --strict dist/Bofrot.app
+          decoder=dist/Bofrot.app/Contents/Frameworks/libBofrotWhisperDecode.dylib
+          if [[ "$MAC_ARCH" == AppleSilicon ]]; then
+            test -f "$decoder"
+            test "$(lipo -archs "$decoder")" = arm64
+            codesign --verify --strict "$decoder"
+          else
+            test ! -e "$decoder"
+          fi
           mkdir dmg && cp -R dist/Bofrot.app dmg/ && ln -s /Applications dmg/Applications
           cp packaging/MAC-READ-ME.txt "dmg/Read me first.txt"
           for n in 1 2 3; do hdiutil create -volname Bofrot -srcfolder dmg -ov -format UDZO "dist/Bofrot-Mac-${{ matrix.name }}.dmg" && break; sleep 5; done
@@ -93,6 +106,9 @@ jobs:
           app=/Applications/Bofrot.app/Contents/MacOS/Bofrot
           "$app" --check "$RUNNER_TEMP/check.txt"; code=$?
           cat "$RUNNER_TEMP/check.txt"; test $code -eq 0
+          if [[ "${{ matrix.name }}" == AppleSilicon ]]; then
+            grep -q '^ok    offline_decoder:' "$RUNNER_TEMP/check.txt"
+          fi
           APPDATA="$RUNNER_TEMP/fresh" "$app" > "$RUNNER_TEMP/out.txt" 2>&1 & pid=$!
           sleep 20
           kill -0 $pid || { cat "$RUNNER_TEMP/out.txt"; echo "Bofrot closed by himself"; exit 1; }

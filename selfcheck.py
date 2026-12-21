@@ -49,7 +49,17 @@ def _system() -> str:
 
 def run(report: str) -> int:
     lines, bad = [], 0
-    for check in (_sprites, _wake, _modules, _https, _system):
+    checks = [_sprites, _wake, _modules, _https, _system]
+    if sys.platform == "darwin":
+        from mac.whisper_local import decoder_available, find_dylib
+
+        def _offline_decoder() -> str:
+            assert decoder_available(), "bundled offline decoder could not be loaded"
+            return "signed offline decoder loads without a model or microphone"
+
+        if find_dylib() is not None:
+            checks.append(_offline_decoder)
+    for check in checks:
         try:
             lines.append(f"ok    {check.__name__[1:]}: {check()}")
         except Exception:
