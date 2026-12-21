@@ -104,6 +104,8 @@ class BofrotApp:
 
         self.pet = PetWindow(self.settings.size_px)
         self.animator = Animator(self.pet.anchor, lambda: self.pet.scale)
+        reduce_motion = bool(self.settings.get("reduce_motion"))
+        self.animator.set_reduce_motion(reduce_motion)
         self.pet.pose = self.animator.pose
         self.pet.effects = self.animator.effects
         self.pet.clock = self.animator.now
@@ -120,6 +122,7 @@ class BofrotApp:
         # Talking: the bubble types, he animates "talking", then shows the
         # reply's expression. A newer line always replaces an older one.
         self.bubble = SpeechBubble()
+        self.bubble.reduce_motion = reduce_motion
         self.bubble.typing_finished.connect(self._typed)
         self.bubble.dismissed.connect(self._end_alert)
         self.bubble.dismissed.connect(self._bubble_dismissed)
@@ -127,7 +130,8 @@ class BofrotApp:
         self.chat = ChatInput()
         self.chat.submitted.connect(self._typed_text)
         self._say_id = 0
-        self._after_talk: tuple = (None, 0.0, None, 0)
+        self._bubble_sid: int | None = None   # only this displayed line can finish
+        self._after_talk: tuple | None = None
         self._held: tuple | None = None          # (id, text, sticky): shown as soon as his voice starts
         self._waiting: list[tuple] = []          # lines that wait until you've finished talking
         self._turn_timer = QTimer()
@@ -271,8 +275,13 @@ class BofrotApp:
         self._follow()
         self.pet.show()
         self.tray.show()
-        self.animator.start()
-        QTimer.singleShot(350, lambda: self.animator.hop(30))  # hello hop
+        if not reduce_motion:
+            self.animator.start()
+            QTimer.singleShot(350, lambda: self.animator.hop(30))  # hello hop
+        else:
+            self.pet.pose = R.Pose()
+            self.pet.effects = None
+            self.pet.show_frame(("still",))
         QTimer.singleShot(1500, lambda: self._check_reminders(missed=True))
         self._refresh_pomodoro()           # carry on a session from before a restart
         qapp.aboutToQuit.connect(self._on_quit)
@@ -329,6 +338,24 @@ class BofrotApp:
             self.animator.start()
             self._refresh_pomodoro()
 
+    def apply_reduce_motion(self, on: bool) -> None:
+        on = bool(on)
+        self.settings.set("reduce_motion", on)
+        self.bubble.reduce_motion = on
+        self.animator.set_reduce_motion(on)
+        if self.friend.v is not None:
+            self.friend.v.apply_reduce_motion(on)
+        if on:
+            self.pet.pose = R.Pose()
+            self.pet.effects = None
+            self.pet.show_frame(("still",))
+        else:
+            self.pet.pose = self.animator.pose
+            self.pet.effects = self.animator.effects
+            self.pet.show_frame(self.animator.cache_key)
+            if self.pet.isVisible():
+                self.animator.start()
+
     def hop(self) -> None:
         self.animator.hop()
 
@@ -378,8 +405,8 @@ class BofrotApp:
             self._start_talking(sid, text, sticky, speak)
 
     def _start_talking(self, sid: int, text: str, sticky: bool, speak: bool = True) -> None:
-        if sid != self._say_id:
-            return                         # a newer line took over
+        if sid != self._say_id or self._after_talk is None:
+            return                         # a newer line took over, or this one finished
         self._held = None
         if speak and self.voice.enabled and self.voice.busy:         # you started talking just now
             expression, hold, then, then_ms = self._after_talk
@@ -396,6 +423,8 @@ class BofrotApp:
 
     def _show_line(self, text: str, sticky: bool, seconds: float = 0.0) -> None:
         self._follow()
+        self._bubble_sid = self._say_id
+        self.bubble.pin(False)             # a replacement never inherits the old voice pin
         self.bubble.say(text, sticky, seconds)
         self.animator.express("talking")
         if random.random() < 0.35 and not (self.quiet or self._alerting or self.animator.player.busy):
@@ -429,25 +458,29 @@ class BofrotApp:
 
     def _typed(self) -> None:
         """The bubble finished typing; he stops talking once his voice has too."""
-        if self.voice.speaking_sid != self._say_id:
+        if self._bubble_sid == self._say_id and self.voice.speaking_sid != self._say_id:
             self._done_talking()
 
     def speech_done(self, sid: int) -> None:
-        if self._held is not None and self._held[0] == sid:       # no sound came out: the words will have to do
-            self.voice_started(sid, 0.0)
-            self.bubble.pin(False)
+        if sid != self._say_id:
             return
+        waiting_for_voice = self._held is not None and self._held[0] == sid
+        if waiting_for_voice:                               # no sound came out: show the words if visible
+            self.voice_started(sid, 0.0)
         self.bubble.pin(False)
-        if sid == self._say_id and not self.bubble.typing:
-            self._done_talking()
+        if self._bubble_sid == sid and (waiting_for_voice or self.bubble.typing):
+            return                                          # the bubble will signal completion
+        self._done_talking()                                # even if the hidden pet never showed the line
 
     def _bubble_dismissed(self) -> None:
         if self.voice.speaking_sid is not None:
             self.voice.stop()              # clicked away: stop reading it out
 
     def _done_talking(self) -> None:
-        expression, hold, then, then_ms = self._after_talk
-        self._after_talk = (None, 0.0, None, 0)
+        if self._after_talk is None:
+            return                          # speech and typing can both finish
+        self._bubble_sid = None
+        (expression, hold, then, then_ms), self._after_talk = self._after_talk, None
         self.voice.after_talking(self._say_id)   # conversation mode: listen for a reply
         if expression:
             self.animator.express(expression, hold=hold)
@@ -485,7 +518,8 @@ class BofrotApp:
         self.voice.stop()
         self._say_id += 1
         self._held = None
-        self._after_talk = (None, 0.0, None, 0)
+        self._bubble_sid = None
+        self._after_talk = None
         if self.bubble.isVisible():
             self.bubble.dismiss()
 

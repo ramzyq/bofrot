@@ -89,6 +89,7 @@ class Animator(QObject):
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._tick)
+        self._reduce_motion = False
 
         self.player = Player()
         self.squash = Spring(stiffness=320, damping=12, limit=0.35)
@@ -161,7 +162,15 @@ class Animator(QObject):
     def now(self) -> float:
         return self._clock.elapsed() / 1000.0
 
+    def set_reduce_motion(self, on: bool) -> None:
+        """Prevent all starts, including feature-specific resumes."""
+        self._reduce_motion = on
+        if on:
+            self.stop()
+
     def start(self) -> None:
+        if self._reduce_motion:
+            return
         self._last = self.now()
         self._prev_head = None         # don't treat time away as a jolt
         self._prev_vel = (0.0, 0.0)
@@ -174,10 +183,16 @@ class Animator(QObject):
         self.player.play(tl, self.now())
         self._wake()
 
+    def _sync_timer(self, interval_ms: int) -> None:
+        want = Qt.TimerType.CoarseTimer if self._level == "calm" else Qt.TimerType.PreciseTimer
+        if self._timer.timerType() != want:
+            self._timer.setTimerType(want)
+        self._timer.setInterval(interval_ms)
+
     def _wake(self) -> None:
         self._level = "active"
         self.cache_key = None
-        self._timer.setInterval(ACTIVE_MS)
+        self._sync_timer(ACTIVE_MS)
 
     # ----- expressions -----------------------------------------------------
     @staticmethod
@@ -353,7 +368,7 @@ class Animator(QObject):
                    self.pose.sprite, "" if self.pose.sprite else self.pose.frame)
             live = (round(self._look[0], 3), round(self._look[1], 3), round(blink, 3))
             if self._level == "calm" and key == self.cache_key and live == self._last_eyes:
-                self._timer.setInterval(SLEEP_MS if self.sleepy else CALM_MS)
+                self._sync_timer(SLEEP_MS if self.sleepy else CALM_MS)
                 return                                   # nothing visible changed
             self.cache_key = key
             self._last_eyes = live
@@ -383,7 +398,7 @@ class Animator(QObject):
         if e.talk:
             p.mouth_open = 0.25 + 0.5 * abs(math.sin(now * 11.0)) + 0.25 * abs(math.sin(now * 17.0 + 1.0))
 
-        self._timer.setInterval(self._interval())
+        self._sync_timer(self._interval())
         self.frame.emit()
 
     def _face_swap(self, now: float) -> float:

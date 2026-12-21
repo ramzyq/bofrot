@@ -70,6 +70,7 @@ DEFAULTS: dict[str, Any] = {
     "conversation": True,     # after answering something you said, keep listening for a reply
     "voice_draft_only": False, # put voice transcripts in the chat box to edit instead of sending right away
     "mood": 15.0,             # -100 grumpy .. 100 over the moon (features/mood.py)
+    "reduce_motion": False,   # skip character animation and bubble typing/fades
     "welcomed": True,         # False on a brand new install, until the welcome window is closed
     "mac_keys": False,        # Mac: may use Accessibility ("read this" copies, maximising windows)
     "mac_titles": False,      # Mac: may read window titles (macOS files that under Screen Recording)
